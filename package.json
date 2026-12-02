@@ -1,6 +1,6 @@
 {
 	"name": "@tinfoilsh/pi-provider",
-	"version": "0.1.2",
+	"version": "0.2.1",
 	"description": "Verifiably-private models from Tinfoil secure enclaves, for the pi coding agent",
 	"type": "module",
 	"license": "Apache-2.0",
@@ -44,7 +44,7 @@
 		"access": "public"
 	},
 	"dependencies": {
-		"tinfoil": "^1.2.1",
+		"tinfoil": "2.0.0-rc.6",
 		"zod": "^4.4.3"
 	},
 	"devDependencies": {
