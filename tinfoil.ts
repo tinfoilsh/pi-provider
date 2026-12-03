@@ -137,16 +137,6 @@ const FALLBACK_CATALOG: TinfoilApiModel[] = [
 		pricing: { inputTokenPricePer1M: 4, outputTokenPricePer1M: 20 },
 	},
 	{
-		id: "kimi-k3",
-		name: "Kimi K3",
-		type: "chat",
-		context_window: 262144,
-		reasoning: true,
-		multimodal: true,
-		tool_calling: true,
-		pricing: { inputTokenPricePer1M: 4, outputTokenPricePer1M: 20 },
-	},
-	{
 		id: "deepseek-v4-flash",
 		name: "DeepSeek V4 Flash",
 		type: "chat",
