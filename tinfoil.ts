@@ -127,10 +127,10 @@ function isUsable(raw: TinfoilApiModel): boolean {
  */
 const FALLBACK_CATALOG: TinfoilApiModel[] = [
 	{
-		id: "kimi-k3",
-		name: "Kimi K3",
+		id: "kimi-k3-1-pro",
+		name: "Kimi K3.1 Pro",
 		type: "chat",
-		context_window: 262144,
+		context_window: 1048576,
 		reasoning: true,
 		multimodal: true,
 		tool_calling: true,
