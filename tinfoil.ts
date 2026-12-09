@@ -10,7 +10,8 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 // Resolves from this package's node_modules: pi loads extensions with jiti,
 // which uses normal Node resolution for anything it does not alias.
@@ -126,9 +127,9 @@ function isUsable(raw: TinfoilApiModel): boolean {
 }
 
 /**
- * Used only when live discovery is impossible (verification failed or
- * /v1/models errored). Inevitably stale, but safe: the guard still blocks
- * all requests while unverified. Snapshot of https://inference.tinfoil.sh/v1/models,
+ * The startup catalog until a verified session has cached the live one, and
+ * what stays in use if discovery then fails. Inevitably stale, but safe: the
+ * guard still blocks all requests while unverified. Snapshot of https://inference.tinfoil.sh/v1/models,
  * 2026-08; keep current when shipping releases.
  */
 const FALLBACK_CATALOG: TinfoilApiModel[] = [
@@ -194,7 +195,7 @@ interface Discovery {
 	skipped: string[];
 	usedFallback: boolean;
 	error?: string;
-	/** The usable entries as served, for the catalog cache. Only set by live discovery. */
+	/** The usable entries, for the catalog cache. Only set by live discovery. */
 	raw?: TinfoilApiModel[];
 }
 
@@ -202,7 +203,8 @@ interface Discovery {
  * The last catalog the verified enclave served, so pi can offer the right
  * models before this session's verification finishes. Metadata only: every
  * model still gets the placeholder base URL, and the guard still blocks
- * requests until verified, so a tampered file can only mislabel the picker.
+ * requests until verified, so a tampered file can change the picker's names,
+ * limits and prices, but not where a request goes.
  */
 const catalogCachePath = () => join(getAgentDir(), "tinfoil-models.json");
 
@@ -249,13 +251,15 @@ async function startupCatalog(): Promise<Discovery> {
 /** Best effort: a write that fails only costs the next startup the live catalog. */
 async function saveCatalog(raw: TinfoilApiModel[]): Promise<void> {
 	const path = catalogCachePath();
-	const temporary = `${path}.${process.pid}.tmp`;
+	// Unique per write: two pi processes, or a reload, may write at once.
+	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
 		await mkdir(getAgentDir(), { recursive: true });
 		await writeFile(temporary, `${JSON.stringify(raw, null, "\t")}\n`, { mode: 0o600 });
 		await rename(temporary, path);
 	} catch {
 		// Read-only home, full disk: startup falls back to the built-in catalog.
+		await rm(temporary, { force: true }).catch(() => {});
 	}
 }
 
@@ -271,7 +275,7 @@ async function discoverModels(client: RouterHTTPClient): Promise<Discovery> {
 		if (!response.ok) throw new Error(`HTTP ${response.status} from /v1/models`);
 		const body = (await response.json()) as { data?: TinfoilApiModel[] };
 		const raw = body.data ?? [];
-		const usable = raw.filter(isUsable);
+		const usable = raw.map(sanitize).filter((entry) => entry !== undefined).filter(isUsable);
 		return {
 			models: usable.map(toModel),
 			skipped: raw.filter((entry) => !isUsable(entry)).map((entry) => entry.id ?? "(unnamed)"),
@@ -315,6 +319,17 @@ function errorMessage(error: unknown): string {
 	// drop it when both attempts failed the same way.
 	const attempts = /^(.*) \(first attempt: (.*)\)$/s.exec(message);
 	return attempts && attempts[1] === attempts[2] ? attempts[1] : message;
+}
+
+/** Stop waiting when the user cancels; the request is never sent. */
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return promise;
+	return new Promise((resolve, reject) => {
+		const onAbort = () => reject(new Error("Tinfoil: request cancelled while verifying the enclave."));
+		if (signal.aborted) return onAbort();
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+	});
 }
 
 /** End a reason with a period, so the hint that follows it starts a new sentence. */
@@ -498,8 +513,8 @@ export default async function (pi: ExtensionAPI) {
 	 *    rotates keys.
 	 */
 	const guard = (streams: ProviderStreams): ProviderStreams => {
-		const requireVerified = async () => {
-			const current = await verdict();
+		const requireVerified = async (signal?: AbortSignal) => {
+			const current = await abortable(verdict(), signal);
 			if (current.kind !== "verified") {
 				throw new Error(
 					`Tinfoil: refusing to send this request. Enclave verification failed: ${sentence(current.reason)} ` +
@@ -511,12 +526,12 @@ export default async function (pi: ExtensionAPI) {
 		return {
 			stream: (model, context, options) =>
 				lazyStream(model, async () => {
-					const fetch = await requireVerified();
+					const fetch = await requireVerified(options?.signal);
 					return streams.stream(model, context, { ...options, fetch });
 				}),
 			streamSimple: (model, context, options) =>
 				lazyStream(model, async () => {
-					const fetch = await requireVerified();
+					const fetch = await requireVerified(options?.signal);
 					return streams.streamSimple(model, context, { ...options, fetch });
 				}),
 		};
@@ -538,7 +553,6 @@ export default async function (pi: ExtensionAPI) {
 	const register = () => {
 		const key = JSON.stringify(discovery.models);
 		if (key === registered) return;
-		registered = key;
 		pi.registerProvider(
 			createProvider({
 				id: PROVIDER_ID,
@@ -551,16 +565,26 @@ export default async function (pi: ExtensionAPI) {
 				api,
 			}),
 		);
+		registered = key;
 	};
 	register();
 
-	/** Discovery runs only over a verified channel; when unverified, keep the catalog we have. */
-	const rediscover = async (verified: Settled) => {
-		if (verified.kind !== "verified") return;
-		discovery = await discoverModels(verified.client);
-		if (discovery.raw) await saveCatalog(discovery.raw);
-		if (!closed) register();
-	};
+	/**
+	 * Discovery runs only over a verified channel. When unverified, or when
+	 * discovery fails, keep the catalog we have rather than the built-in one.
+	 * One at a time, so an older result never lands last.
+	 */
+	let discovering = Promise.resolve();
+	const rediscover = (verified: Settled): Promise<void> =>
+		(discovering = discovering
+			.catch(() => {})
+			.then(async () => {
+				if (verified.kind !== "verified") return;
+				const live = await discoverModels(verified.client);
+				discovery = live.raw ? live : { ...discovery, error: live.error };
+				if (live.raw) await saveCatalog(live.raw);
+				if (!closed) register();
+			}));
 
 	/** Both session_start and command contexts expose these members. */
 	type StatusContext = {
@@ -682,11 +706,9 @@ export default async function (pi: ExtensionAPI) {
 
 		if (problem) {
 			ctx.ui.notify(problem.message, problem.level);
-		} else if (discovery.usedFallback) {
-			ctx.ui.notify(
-				`Tinfoil: model discovery failed (${discovery.error}), so the built-in fallback catalog is in use.`,
-				"warning",
-			);
+		} else if (discovery.error) {
+			const catalog = discovery.usedFallback ? "the built-in fallback catalog" : "the last session's catalog";
+			ctx.ui.notify(`Tinfoil: model discovery failed (${discovery.error}), so ${catalog} is in use.`, "warning");
 		} else if (!discovery.models.length) {
 			ctx.ui.notify("Tinfoil: the enclave served no usable chat models.", "warning");
 		}
@@ -699,12 +721,13 @@ export default async function (pi: ExtensionAPI) {
 		showStatus(ctx);
 		startup ??= verdict()
 			.then(rediscover)
+			.catch(() => {
+				// Registration failed; the catalog we have stays, and the guard still holds requests.
+			})
 			.then(() => {
 				if (!closed && ui) announce(ui);
 			})
-			.catch(() => {
-				// Only reporting can fail here; the guard still holds requests.
-			});
+			.catch(() => {});
 	});
 
 	pi.on("session_shutdown", async () => {

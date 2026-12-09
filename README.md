@@ -41,7 +41,9 @@ A failed verification cannot send your prompts anywhere.
 
 The model list the enclave served last is cached in pi's agent directory
 (`~/.pi/agent/tinfoil-models.json`), so the picker shows current models
-before verification finishes. It holds model names and limits only.
+before verification finishes. It holds model names, limits and prices
+only; requests still go nowhere until the enclave verifies. A model released
+since your last session shows up once this session has verified.
 
 ## Settings
 
