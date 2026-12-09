@@ -8,8 +8,10 @@ import {
 	openAICompletionsApi,
 	type ProviderStreams,
 } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 // Resolves from this package's node_modules: pi loads extensions with jiti,
 // which uses normal Node resolution for anything it does not alias.
 import { RouterHTTPClient } from "tinfoil";
@@ -48,7 +50,8 @@ const PLACEHOLDER_ORIGIN = new URL(PLACEHOLDER_BASE_URL).origin;
 // =============================================================================
 
 /**
- * The startup verdict. "failed" blocks every request (see the guard).
+ * The verdict. "verifying" lasts from load until the first attempt settles;
+ * requests wait for it. "failed" blocks every request (see the guard).
  *
  * No "stale" state and no refresh TTL: a client only exists once verified, and
  * its `fetch` verifies again on its own when the verification expires or the
@@ -57,8 +60,11 @@ const PLACEHOLDER_ORIGIN = new URL(PLACEHOLDER_BASE_URL).origin;
  * recovered rotation still shows up.
  */
 type VerifyState =
+	| { kind: "verifying" }
 	| { kind: "verified"; client: RouterHTTPClient }
 	| { kind: "failed"; reason: string };
+
+type Settled = Exclude<VerifyState, { kind: "verifying" }>;
 
 // =============================================================================
 // Model discovery
@@ -188,6 +194,69 @@ interface Discovery {
 	skipped: string[];
 	usedFallback: boolean;
 	error?: string;
+	/** The usable entries as served, for the catalog cache. Only set by live discovery. */
+	raw?: TinfoilApiModel[];
+}
+
+/**
+ * The last catalog the verified enclave served, so pi can offer the right
+ * models before this session's verification finishes. Metadata only: every
+ * model still gets the placeholder base URL, and the guard still blocks
+ * requests until verified, so a tampered file can only mislabel the picker.
+ */
+const catalogCachePath = () => join(getAgentDir(), "tinfoil-models.json");
+
+const optional = <T>(value: unknown, type: string): T | undefined => (typeof value === type ? (value as T) : undefined);
+
+/** Keep only known fields of the expected types. */
+function sanitize(entry: unknown): TinfoilApiModel | undefined {
+	if (!entry || typeof entry !== "object") return undefined;
+	const raw = entry as Record<string, unknown>;
+	const id = optional<string>(raw.id, "string");
+	if (!id) return undefined;
+	const number = (value: unknown) => (Number.isFinite(value) && (value as number) >= 0 ? (value as number) : undefined);
+	const pricing = raw.pricing && typeof raw.pricing === "object" ? (raw.pricing as Record<string, unknown>) : {};
+	return {
+		id,
+		name: optional<string>(raw.name, "string"),
+		type: optional<string>(raw.type, "string"),
+		endpoints: Array.isArray(raw.endpoints) ? raw.endpoints.filter((e): e is string => typeof e === "string") : undefined,
+		context_window: number(raw.context_window),
+		max_tokens: number(raw.max_tokens),
+		reasoning: optional<boolean>(raw.reasoning, "boolean"),
+		multimodal: optional<boolean>(raw.multimodal, "boolean"),
+		tool_calling: optional<boolean>(raw.tool_calling, "boolean"),
+		pricing: {
+			inputTokenPricePer1M: number(pricing.inputTokenPricePer1M),
+			outputTokenPricePer1M: number(pricing.outputTokenPricePer1M),
+			cachedInputTokenPricePer1M: number(pricing.cachedInputTokenPricePer1M),
+		},
+	};
+}
+
+/** The cached catalog, or the built-in one when there is no usable cache. Never touches the network. */
+async function startupCatalog(): Promise<Discovery> {
+	try {
+		const parsed: unknown = JSON.parse(await readFile(catalogCachePath(), "utf8"));
+		const entries = (Array.isArray(parsed) ? parsed : []).map(sanitize).filter((e) => e !== undefined).filter(isUsable);
+		if (entries.length) return { models: entries.map(toModel), skipped: [], usedFallback: false };
+	} catch {
+		// Missing or unreadable: the first run, or a cache we cannot trust to parse.
+	}
+	return { models: FALLBACK_CATALOG.map(toModel), skipped: [], usedFallback: true };
+}
+
+/** Best effort: a write that fails only costs the next startup the live catalog. */
+async function saveCatalog(raw: TinfoilApiModel[]): Promise<void> {
+	const path = catalogCachePath();
+	const temporary = `${path}.${process.pid}.tmp`;
+	try {
+		await mkdir(getAgentDir(), { recursive: true });
+		await writeFile(temporary, `${JSON.stringify(raw, null, "\t")}\n`, { mode: 0o600 });
+		await rename(temporary, path);
+	} catch {
+		// Read-only home, full disk: startup falls back to the built-in catalog.
+	}
 }
 
 /**
@@ -202,10 +271,12 @@ async function discoverModels(client: RouterHTTPClient): Promise<Discovery> {
 		if (!response.ok) throw new Error(`HTTP ${response.status} from /v1/models`);
 		const body = (await response.json()) as { data?: TinfoilApiModel[] };
 		const raw = body.data ?? [];
+		const usable = raw.filter(isUsable);
 		return {
-			models: raw.filter(isUsable).map(toModel),
+			models: usable.map(toModel),
 			skipped: raw.filter((entry) => !isUsable(entry)).map((entry) => entry.id ?? "(unnamed)"),
 			usedFallback: false,
+			raw: usable,
 		};
 	} catch (error) {
 		return {
@@ -225,6 +296,7 @@ async function discoverModels(client: RouterHTTPClient): Promise<Discovery> {
 // the footer would jitter when the state flips.
 const MARK_OK = "[\u2713]";
 const MARK_BAD = "[!]";
+const MARK_WAIT = "[\u2026]";
 
 const shortHash = (value?: string) => (value ? value.replace(/^sha256:/, "").slice(0, 12) : "unknown");
 
@@ -232,8 +304,9 @@ function isTrusted(state: VerifyState): boolean {
 	return state.kind === "verified";
 }
 
-function mark(trusted: boolean): string {
-	return trusted ? MARK_OK : MARK_BAD;
+function mark(state: VerifyState): string {
+	if (state.kind === "verifying") return MARK_WAIT;
+	return isTrusted(state) ? MARK_OK : MARK_BAD;
 }
 
 function errorMessage(error: unknown): string {
@@ -251,6 +324,7 @@ function sentence(reason: string): string {
 
 /** Verdict and detail as separate parts so callers can color the marker on its own. */
 function summaryParts(state: VerifyState, verification?: Verification): { verdict: string; detail: string } {
+	if (state.kind === "verifying") return { verdict: "Tinfoil verifying", detail: "" };
 	if (state.kind !== "verified") return { verdict: "Tinfoil unverified", detail: "" };
 	return { verdict: "Tinfoil verified", detail: shortHash(verification?.verifiedFacts?.codeDigest) };
 }
@@ -258,7 +332,7 @@ function summaryParts(state: VerifyState, verification?: Verification): { verdic
 /** Plain one-line summary, marker included. */
 function summary(state: VerifyState, verification?: Verification): string {
 	const { verdict, detail } = summaryParts(state, verification);
-	return [verdict, mark(isTrusted(state)), detail].filter(Boolean).join(" ");
+	return [verdict, mark(state), detail].filter(Boolean).join(" ");
 }
 
 /** Payload of a `/tinfoil` transcript entry. */
@@ -333,16 +407,19 @@ function reportLines(
 // =============================================================================
 
 export default async function (pi: ExtensionAPI) {
-	// Fail closed on the extension, not on load: a startup failure (e.g.
-	// transient network) must not prevent pi from loading. The guard turns
-	// this state into a hard request block; /tinfoil retries it.
+	// Fail closed on the request, not on load: pi starts without waiting for
+	// the network. Verification starts with the session (or the first request,
+	// if that comes first) and runs while the user types; every request waits
+	// for its verdict. The guard turns a failure into a hard request block;
+	// /tinfoil retries it. Loading also runs for `pi --list-models`, which
+	// starts no session and so never verifies.
 	//
 	// Default config only: discovers the router and verifies its attestation
 	// document against the Sigstore-signed release before the client exists.
 	// A retry first re-verifies the router we have, and falls back to fresh
 	// discovery, which may pick a different router.
 	let client: RouterHTTPClient | undefined;
-	const attempt = async (): Promise<VerifyState> => {
+	const attempt = async (): Promise<Settled> => {
 		const previous = client;
 		if (previous) {
 			try {
@@ -366,13 +443,17 @@ export default async function (pi: ExtensionAPI) {
 
 	// One attempt at a time: /tinfoil can run again while an attempt is in
 	// flight, and two attempts would race to replace `client`.
-	let pending: Promise<VerifyState> | undefined;
-	const verify = (): Promise<VerifyState> =>
-		(pending ??= attempt().finally(() => {
-			pending = undefined;
-		}));
+	let state: VerifyState = { kind: "verifying" };
+	let pending: Promise<Settled> | undefined;
+	const verify = (): Promise<Settled> =>
+		(pending ??= attempt()
+			.then((next) => (state = next))
+			.finally(() => {
+				pending = undefined;
+			}));
 
-	let state: VerifyState = await verify();
+	/** The verdict requests go by: the first attempt's, once it settles. Starts it if no session has. */
+	const verdict = (): Promise<Settled> => (state.kind === "verifying" ? verify() : Promise.resolve(state));
 
 	/**
 	 * The client's fetch, with the placeholder origin swapped for the verified
@@ -403,10 +484,10 @@ export default async function (pi: ExtensionAPI) {
 	 * Wrap pi's OpenAI-completions adapter so every request rides the verified,
 	 * attested channel.
 	 *
-	 * 1. Fail closed: if verification failed, throw before any byte (key, system
-	 *    prompt, tools, user prompt) leaves the machine. Notifications only
-	 *    exist in interactive mode, so the request path is the only place that
-	 *    covers print/JSON runs too.
+	 * 1. Fail closed: wait for the verdict, and unless it is "verified", throw
+	 *    before any byte (key, system prompt, tools, user prompt) leaves the
+	 *    machine. Notifications only exist in interactive mode, so the request
+	 *    path is the only place that covers print/JSON runs too.
 	 * 2. Inject the verified client's `fetch`: pi-ai 0.83 and later pass
 	 *    `options.fetch` to the OpenAI client, so this one hook covers every
 	 *    request (older pi-ai ignores it and fails on the placeholder). It sends the
@@ -418,13 +499,14 @@ export default async function (pi: ExtensionAPI) {
 	 */
 	const guard = (streams: ProviderStreams): ProviderStreams => {
 		const requireVerified = async () => {
-			if (state.kind !== "verified") {
+			const current = await verdict();
+			if (current.kind !== "verified") {
 				throw new Error(
-					`Tinfoil: refusing to send this request. Enclave verification failed: ${sentence(state.reason)} ` +
+					`Tinfoil: refusing to send this request. Enclave verification failed: ${sentence(current.reason)} ` +
 						`Run /tinfoil to retry, or see ${HELP_URL}`,
 				);
 			}
-			return enclaveFetch(state.client);
+			return enclaveFetch(current.client);
 		};
 		return {
 			stream: (model, context, options) =>
@@ -440,31 +522,45 @@ export default async function (pi: ExtensionAPI) {
 		};
 	};
 
-	// Discovery runs only when verified; when unverified there is no trusted
-	// channel, so register the fallback catalog. The picker stays usable and
-	// the guard still blocks requests.
-	let discovery: Discovery =
-		state.kind === "verified"
-			? await discoverModels(state.client)
-			: {
-					models: FALLBACK_CATALOG.map(toModel),
-					skipped: [],
-					usedFallback: true,
-					error: `skipped (verification failed): ${state.reason}`,
-				};
+	// The background verification reports to the latest context pi handed us.
+	// A session switch makes it stale and replaces this whole instance.
+	let ui: StatusContext | undefined;
+	let closed = false;
 
-	pi.registerProvider(
-		createProvider({
-			id: PROVIDER_ID,
-			name: "Tinfoil",
-			baseUrl: PLACEHOLDER_BASE_URL,
-			auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]) },
-			// Static list, discovered per extension load. `fetchModels` would be
-			// dead code: `pi update --models` runs without extensions loaded.
-			models: discovery.models,
-			api: guard(openAICompletionsApi()),
-		}),
-	);
+	// Start with the last verified catalog, or the built-in one; live
+	// discovery replaces it once verified. Until then the picker is usable and
+	// the guard holds requests.
+	let discovery: Discovery = await startupCatalog();
+
+	const api = guard(openAICompletionsApi());
+	let registered: string | undefined;
+	/** Registering again after load replaces the provider's models at once. */
+	const register = () => {
+		const key = JSON.stringify(discovery.models);
+		if (key === registered) return;
+		registered = key;
+		pi.registerProvider(
+			createProvider({
+				id: PROVIDER_ID,
+				name: "Tinfoil",
+				baseUrl: PLACEHOLDER_BASE_URL,
+				auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]) },
+				// A static list, replaced by discovery. `fetchModels` would be
+				// dead code: `pi update --models` runs without extensions loaded.
+				models: discovery.models,
+				api,
+			}),
+		);
+	};
+	register();
+
+	/** Discovery runs only over a verified channel; when unverified, keep the catalog we have. */
+	const rediscover = async (verified: Settled) => {
+		if (verified.kind !== "verified") return;
+		discovery = await discoverModels(verified.client);
+		if (discovery.raw) await saveCatalog(discovery.raw);
+		if (!closed) register();
+	};
 
 	/** Both session_start and command contexts expose these members. */
 	type StatusContext = {
@@ -501,11 +597,11 @@ export default async function (pi: ExtensionAPI) {
 			ctx.ui.setStatus(PROVIDER_ID, summary(state, verificationOf()));
 			return;
 		}
-		const trusted = isTrusted(state);
 		const { verdict, detail } = summaryParts(state, verificationOf());
+		const token = state.kind === "verifying" ? "warning" : isTrusted(state) ? "success" : "error";
 		const parts = [
 			theme.fg("dim", verdict),
-			theme.fg(trusted ? "success" : "error", mark(trusted)),
+			theme.fg(token, mark(state)),
 			detail ? theme.fg("dim", detail) : "",
 		];
 		ctx.ui.setStatus(PROVIDER_ID, parts.filter(Boolean).join(" "));
@@ -548,12 +644,9 @@ export default async function (pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			// Verifies again even if the cached verification is still valid. Also
 			// the recovery path for a startup failure.
-			state = await verify();
-
+			ui = ctx;
 			// A fresh verification may resolve a different enclave or catalog.
-			if (state.kind === "verified") {
-				discovery = await discoverModels(state.client);
-			}
+			await rediscover(await verify());
 
 			showStatus(ctx);
 			pi.appendEntry<TinfoilReport>(ENTRY_TYPE, {
@@ -566,6 +659,7 @@ export default async function (pi: ExtensionAPI) {
 
 	// Warn at model selection: that is when the guarantee starts to matter.
 	pi.on("model_select", async (event, ctx) => {
+		ui = ctx;
 		if (event.model?.provider !== PROVIDER_ID) {
 			ctx.ui.setStatus(PROVIDER_ID, undefined);
 			return;
@@ -575,7 +669,8 @@ export default async function (pi: ExtensionAPI) {
 		if (problem) ctx.ui.notify(problem.message, problem.level);
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	/** Report the startup verdict once it settles. */
+	const announce = (ctx: StatusContext) => {
 		showStatus(ctx);
 
 		// One message per session; a stack of warnings trains users to ignore them.
@@ -595,5 +690,24 @@ export default async function (pi: ExtensionAPI) {
 		} else if (!discovery.models.length) {
 			ctx.ui.notify("Tinfoil: the enclave served no usable chat models.", "warning");
 		}
+	};
+
+	// Not awaited, so the session starts without waiting on the network.
+	let startup: Promise<void> | undefined;
+	pi.on("session_start", async (_event, ctx) => {
+		ui = ctx;
+		showStatus(ctx);
+		startup ??= verdict()
+			.then(rediscover)
+			.then(() => {
+				if (!closed && ui) announce(ui);
+			})
+			.catch(() => {
+				// Only reporting can fail here; the guard still holds requests.
+			});
+	});
+
+	pi.on("session_shutdown", async () => {
+		closed = true;
 	});
 }
