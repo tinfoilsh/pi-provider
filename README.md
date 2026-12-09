@@ -22,18 +22,26 @@ enclaves that even Tinfoil cannot read into.
 
 ## How verification works
 
-When pi starts, the extension uses the [`tinfoil`
+When a pi session starts, the extension uses the [`tinfoil`
 SDK](https://github.com/tinfoilsh/tinfoil-js) to verify the inference
 enclave: it checks the enclave's attestation document and confirms the
 running code against the release digest signed in Sigstore. Every
 connection is then pinned to the attested TLS key, so only the verified
 enclave can read your requests.
 
-While a Tinfoil model is active, the footer shows: `Tinfoil verified` or
-`Tinfoil unverified`. Run `/tinfoil` at any time to verify again and print
-what the verification proved. If verification fails,
+Verification runs in the background, so pi starts without waiting for it.
+A prompt sent before it finishes waits for the result, and is only sent
+once the enclave is verified.
+
+While a Tinfoil model is active, the footer shows `Tinfoil verifying`, then
+`Tinfoil verified` or `Tinfoil unverified`. Run `/tinfoil` at any time to
+verify again and print what the verification proved. If verification fails,
 the extension fails closed: requests are blocked until `/tinfoil` succeeds.
 A failed verification cannot send your prompts anywhere.
+
+The model list the enclave served last is cached in pi's agent directory
+(`~/.pi/agent/tinfoil-models.json`), so the picker shows current models
+before verification finishes. It holds model names and limits only.
 
 ## Settings
 
