@@ -130,7 +130,7 @@ function isUsable(raw: TinfoilApiModel): boolean {
  * The startup catalog until a verified session has cached the live one, and
  * what stays in use if discovery then fails. Inevitably stale, but safe: the
  * guard still blocks all requests while unverified. Snapshot of https://inference.tinfoil.sh/v1/models,
- * 2026-08; keep current when shipping releases.
+ * 2026-12; keep current when shipping releases.
  */
 const FALLBACK_CATALOG: TinfoilApiModel[] = [
 	{
@@ -141,25 +141,36 @@ const FALLBACK_CATALOG: TinfoilApiModel[] = [
 		reasoning: true,
 		multimodal: true,
 		tool_calling: true,
-		pricing: { inputTokenPricePer1M: 4, outputTokenPricePer1M: 20 },
+		pricing: { inputTokenPricePer1M: 4, outputTokenPricePer1M: 20, cachedInputTokenPricePer1M: 0.4 },
 	},
 	{
-		id: "deepseek-v4-flash",
-		name: "DeepSeek V4 Flash",
+		id: "deepseek-v4-1-flash",
+		name: "DeepSeek V4.1 Flash",
+		type: "chat",
+		context_window: 1048576,
+		reasoning: true,
+		multimodal: true,
+		tool_calling: true,
+		pricing: { inputTokenPricePer1M: 0.6, outputTokenPricePer1M: 1.45, cachedInputTokenPricePer1M: 0.01 },
+	},
+	{
+		id: "glm-5-3",
+		name: "GLM-5.3",
 		type: "chat",
 		context_window: 1048576,
 		reasoning: true,
 		tool_calling: true,
-		pricing: { inputTokenPricePer1M: 0.3, outputTokenPricePer1M: 0.7 },
+		pricing: { inputTokenPricePer1M: 1.8, outputTokenPricePer1M: 5.75, cachedInputTokenPricePer1M: 0.45 },
 	},
 	{
-		id: "glm-5-2",
-		name: "GLM-5.2",
+		id: "inkling-2-small",
+		name: "Inkling 2 Small",
 		type: "chat",
-		context_window: 393216,
+		context_window: 524288,
 		reasoning: true,
+		multimodal: true,
 		tool_calling: true,
-		pricing: { inputTokenPricePer1M: 1.5, outputTokenPricePer1M: 5.25 },
+		pricing: { inputTokenPricePer1M: 0.3, outputTokenPricePer1M: 1, cachedInputTokenPricePer1M: 0.03 },
 	},
 	{
 		id: "gpt-oss-120b",
