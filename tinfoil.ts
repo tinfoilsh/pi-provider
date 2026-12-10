@@ -10,8 +10,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 // Resolves from this package's node_modules: pi loads extensions with jiti,
 // which uses normal Node resolution for anything it does not alias.
@@ -127,10 +126,12 @@ function isUsable(raw: TinfoilApiModel): boolean {
 }
 
 /**
- * The startup catalog until a verified session has cached the live one, and
- * what stays in use if discovery then fails. Inevitably stale, but safe: the
- * guard still blocks all requests while unverified. Snapshot of https://inference.tinfoil.sh/v1/models,
- * 2026-12; keep current when shipping releases.
+ * The baseline catalog: pi lays the discovered models (live, or restored from
+ * its model store) over it, so it is what a fresh install and `pi -p` see
+ * until a session has discovered the live list. pi never removes a baseline
+ * model, so a model retired upstream stays listed until this is updated.
+ * Snapshot of https://inference.tinfoil.sh/v1/models, 2026-12; keep current
+ * when shipping releases.
  */
 const FALLBACK_CATALOG: TinfoilApiModel[] = [
 	{
@@ -201,24 +202,6 @@ const FALLBACK_CATALOG: TinfoilApiModel[] = [
 	},
 ];
 
-interface Discovery {
-	models: Model<"openai-completions">[];
-	skipped: string[];
-	usedFallback: boolean;
-	error?: string;
-	/** The usable entries, for the catalog cache. Only set by live discovery. */
-	raw?: TinfoilApiModel[];
-}
-
-/**
- * The last catalog the verified enclave served, so pi can offer the right
- * models before this session's verification finishes. Metadata only: every
- * model still gets the placeholder base URL, and the guard still blocks
- * requests until verified, so a tampered file can change the picker's names,
- * limits and prices, but not where a request goes.
- */
-const catalogCachePath = () => join(getAgentDir(), "tinfoil-models.json");
-
 const optional = <T>(value: unknown, type: string): T | undefined => (typeof value === type ? (value as T) : undefined);
 
 /** Keep only known fields of the expected types. */
@@ -247,60 +230,23 @@ function sanitize(entry: unknown): TinfoilApiModel | undefined {
 	};
 }
 
-/** The cached catalog, or the built-in one when there is no usable cache. Never touches the network. */
-async function startupCatalog(): Promise<Discovery> {
-	try {
-		const parsed: unknown = JSON.parse(await readFile(catalogCachePath(), "utf8"));
-		const entries = (Array.isArray(parsed) ? parsed : []).map(sanitize).filter((e) => e !== undefined).filter(isUsable);
-		if (entries.length) return { models: entries.map(toModel), skipped: [], usedFallback: false };
-	} catch {
-		// Missing or unreadable: the first run, or a cache we cannot trust to parse.
-	}
-	return { models: FALLBACK_CATALOG.map(toModel), skipped: [], usedFallback: true };
-}
-
-/** Best effort: a write that fails only costs the next startup the live catalog. */
-async function saveCatalog(raw: TinfoilApiModel[]): Promise<void> {
-	const path = catalogCachePath();
-	// Unique per write: two pi processes, or a reload, may write at once.
-	const temporary = `${path}.${randomUUID()}.tmp`;
-	try {
-		await mkdir(getAgentDir(), { recursive: true });
-		await writeFile(temporary, `${JSON.stringify(raw, null, "\t")}\n`, { mode: 0o600 });
-		await rename(temporary, path);
-	} catch {
-		// Read-only home, full disk: startup falls back to the built-in catalog.
-		await rm(temporary, { force: true }).catch(() => {});
-	}
-}
-
 /**
  * Discover models through the verified client; the response is OpenAI-shaped.
- * The client's `fetch` refuses any origin but the verified enclave.
+ * The client's `fetch` refuses any origin but the verified enclave. Throws on
+ * failure, so pi keeps the list it has.
  */
-async function discoverModels(client: RouterHTTPClient): Promise<Discovery> {
-	try {
-		const response = await client.fetch(new URL("v1/models", client.baseURL), {
-			signal: AbortSignal.timeout(DISCOVER_TIMEOUT_MS),
-		});
-		if (!response.ok) throw new Error(`HTTP ${response.status} from /v1/models`);
-		const body = (await response.json()) as { data?: TinfoilApiModel[] };
-		const raw = body.data ?? [];
-		const usable = raw.map(sanitize).filter((entry) => entry !== undefined).filter(isUsable);
-		return {
-			models: usable.map(toModel),
-			skipped: raw.filter((entry) => !isUsable(entry)).map((entry) => entry.id ?? "(unnamed)"),
-			usedFallback: false,
-			raw: usable,
-		};
-	} catch (error) {
-		return {
-			models: FALLBACK_CATALOG.map(toModel),
-			skipped: [],
-			usedFallback: true,
-			error: errorMessage(error),
-		};
-	}
+async function discoverModels(client: RouterHTTPClient, signal?: AbortSignal): Promise<Model<"openai-completions">[]> {
+	const timeout = AbortSignal.timeout(DISCOVER_TIMEOUT_MS);
+	const response = await client.fetch(new URL("v1/models", client.baseURL), {
+		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+	});
+	if (!response.ok) throw new Error(`HTTP ${response.status} from /v1/models`);
+	const body = (await response.json()) as { data?: unknown[] };
+	return (body.data ?? [])
+		.map(sanitize)
+		.filter((entry) => entry !== undefined)
+		.filter(isUsable)
+		.map(toModel);
 }
 
 // =============================================================================
@@ -553,49 +499,25 @@ export default async function (pi: ExtensionAPI) {
 	let ui: StatusContext | undefined;
 	let closed = false;
 
-	// Start with the last verified catalog, or the built-in one; live
-	// discovery replaces it once verified. Until then the picker is usable and
-	// the guard holds requests.
-	let discovery: Discovery = await startupCatalog();
-
-	const api = guard(openAICompletionsApi());
-	let registered: string | undefined;
-	/** Registering again after load replaces the provider's models at once. */
-	const register = () => {
-		const key = JSON.stringify(discovery.models);
-		if (key === registered) return;
-		pi.registerProvider(
-			createProvider({
-				id: PROVIDER_ID,
-				name: "Tinfoil",
-				baseUrl: PLACEHOLDER_BASE_URL,
-				auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]) },
-				// A static list, replaced by discovery. `fetchModels` would be
-				// dead code: `pi update --models` runs without extensions loaded.
-				models: discovery.models,
-				api,
-			}),
-		);
-		registered = key;
-	};
-	register();
-
-	/**
-	 * Discovery runs only over a verified channel. When unverified, or when
-	 * discovery fails, keep the catalog we have rather than the built-in one.
-	 * One at a time, so an older result never lands last.
-	 */
-	let discovering = Promise.resolve();
-	const rediscover = (verified: Settled): Promise<void> =>
-		(discovering = discovering
-			.catch(() => {})
-			.then(async () => {
-				if (verified.kind !== "verified") return;
-				const live = await discoverModels(verified.client);
-				discovery = live.raw ? live : { ...discovery, error: live.error };
-				if (live.raw) await saveCatalog(live.raw);
-				if (!closed) register();
-			}));
+	// pi persists what `fetchModels` returns in its own model store and
+	// restores it on the next start. It calls `fetchModels` only on its
+	// background network refresh (after the interactive UI is up, in RPC mode,
+	// and when the model picker opens), never during `pi -p` or `--list-models`.
+	const provider = createProvider({
+		id: PROVIDER_ID,
+		name: "Tinfoil",
+		baseUrl: PLACEHOLDER_BASE_URL,
+		auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]) },
+		models: FALLBACK_CATALOG.map(toModel),
+		// Discovery runs only over a verified channel.
+		fetchModels: async ({ signal }) => {
+			const current = await abortable(verdict(), signal);
+			if (current.kind !== "verified") throw new Error(`Tinfoil: enclave verification failed: ${current.reason}`);
+			return discoverModels(current.client, signal);
+		},
+		api: guard(openAICompletionsApi()),
+	});
+	pi.registerProvider(provider);
 
 	/** Both session_start and command contexts expose these members. */
 	type StatusContext = {
@@ -680,14 +602,13 @@ export default async function (pi: ExtensionAPI) {
 			// Verifies again even if the cached verification is still valid. Also
 			// the recovery path for a startup failure.
 			ui = ctx;
-			// A fresh verification may resolve a different enclave or catalog.
-			await rediscover(await verify());
+			await verify();
 
 			showStatus(ctx);
 			pi.appendEntry<TinfoilReport>(ENTRY_TYPE, {
 				trusted: isTrusted(state),
 				summary: summary(state, verificationOf()),
-				lines: reportLines(state, verificationOf(), discovery.models.length),
+				lines: reportLines(state, verificationOf(), provider.getModels().length),
 			});
 		},
 	});
@@ -708,21 +629,10 @@ export default async function (pi: ExtensionAPI) {
 	const announce = (ctx: StatusContext) => {
 		showStatus(ctx);
 
-		// One message per session; a stack of warnings trains users to ignore them.
+		// One message per session, and none for users of other providers; a
+		// stack of warnings trains users to ignore them.
 		const problem = warning();
-
-		// Stay quiet for users of other providers. Exception: a provider with no
-		// models can never be selected, so silence would hide the cause forever.
-		if (!usesTinfoil(ctx) && discovery.models.length > 0) return;
-
-		if (problem) {
-			ctx.ui.notify(problem.message, problem.level);
-		} else if (discovery.error) {
-			const catalog = discovery.usedFallback ? "the built-in fallback catalog" : "the last session's catalog";
-			ctx.ui.notify(`Tinfoil: model discovery failed (${discovery.error}), so ${catalog} is in use.`, "warning");
-		} else if (!discovery.models.length) {
-			ctx.ui.notify("Tinfoil: the enclave served no usable chat models.", "warning");
-		}
+		if (problem && usesTinfoil(ctx)) ctx.ui.notify(problem.message, problem.level);
 	};
 
 	// Not awaited, so the session starts without waiting on the network.
@@ -731,14 +641,12 @@ export default async function (pi: ExtensionAPI) {
 		ui = ctx;
 		showStatus(ctx);
 		startup ??= verdict()
-			.then(rediscover)
-			.catch(() => {
-				// Registration failed; the catalog we have stays, and the guard still holds requests.
-			})
 			.then(() => {
 				if (!closed && ui) announce(ui);
 			})
 			.catch(() => {});
+		// 0.3.0 kept its own catalog file; pi's model store holds it now.
+		void rm(join(getAgentDir(), "tinfoil-models.json"), { force: true }).catch(() => {});
 	});
 
 	pi.on("session_shutdown", async () => {

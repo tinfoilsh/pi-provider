@@ -39,11 +39,11 @@ verify again and print what the verification proved. If verification fails,
 the extension fails closed: requests are blocked until `/tinfoil` succeeds.
 A failed verification cannot send your prompts anywhere.
 
-The model list the enclave served last is cached in pi's agent directory
-(`~/.pi/agent/tinfoil-models.json`), so the picker shows current models
-before verification finishes. It holds model names, limits and prices
-only; requests still go nowhere until the enclave verifies. A model released
-since your last session shows up once this session has verified.
+pi keeps the model list the verified enclave served last in its own model
+store, alongside other providers' lists, so the picker shows current models
+before verification finishes. pi refreshes it in the background once the
+enclave verifies, so a model released since your last session shows up
+shortly after startup.
 
 ## Settings
 
