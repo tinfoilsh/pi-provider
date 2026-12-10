@@ -235,11 +235,8 @@ function sanitize(entry: unknown): TinfoilApiModel | undefined {
  * The client's `fetch` refuses any origin but the verified enclave. Throws on
  * failure, so pi keeps the list it has.
  */
-async function discoverModels(client: RouterHTTPClient, signal?: AbortSignal): Promise<Model<"openai-completions">[]> {
-	const timeout = AbortSignal.timeout(DISCOVER_TIMEOUT_MS);
-	const response = await client.fetch(new URL("v1/models", client.baseURL), {
-		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-	});
+async function discoverModels(client: RouterHTTPClient, signal: AbortSignal): Promise<Model<"openai-completions">[]> {
+	const response = await client.fetch(new URL("v1/models", client.baseURL), { signal });
 	if (!response.ok) throw new Error(`HTTP ${response.status} from /v1/models`);
 	const body = (await response.json()) as { data?: unknown[] };
 	return (body.data ?? [])
@@ -500,9 +497,9 @@ export default async function (pi: ExtensionAPI) {
 	let closed = false;
 
 	// pi persists what `fetchModels` returns in its own model store and
-	// restores it on the next start. It calls `fetchModels` only on its
-	// background network refresh (after the interactive UI is up, in RPC mode,
-	// and when the model picker opens), never during `pi -p` or `--list-models`.
+	// restores it on the next start. It calls `fetchModels` only when it
+	// refreshes catalogs from the network (such as after the interactive UI is
+	// up, or when the model picker opens), never during `pi -p` or `--list-models`.
 	const provider = createProvider({
 		id: PROVIDER_ID,
 		name: "Tinfoil",
@@ -510,10 +507,14 @@ export default async function (pi: ExtensionAPI) {
 		auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]) },
 		models: FALLBACK_CATALOG.map(toModel),
 		// Discovery runs only over a verified channel.
+		// The deadline covers verification too: pi 0.83 awaits this refresh on
+		// any provider's /login and /logout.
 		fetchModels: async ({ signal }) => {
-			const current = await abortable(verdict(), signal);
+			const deadline = AbortSignal.timeout(DISCOVER_TIMEOUT_MS);
+			const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
+			const current = await abortable(verdict(), bounded);
 			if (current.kind !== "verified") throw new Error(`Tinfoil: enclave verification failed: ${current.reason}`);
-			return discoverModels(current.client, signal);
+			return discoverModels(current.client, bounded);
 		},
 		api: guard(openAICompletionsApi()),
 	});
