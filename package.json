@@ -32,18 +32,21 @@
 		"@earendil-works/pi-tui": "*"
 	},
 	"files": [
+		"max.ts",
 		"tinfoil.ts",
 		"README.md",
 		"LICENSE"
 	],
 	"scripts": {
 		"build": "echo 'nothing to build'",
-		"check": "tsc --noEmit"
+		"check": "tsc --noEmit",
+		"test": "node --experimental-strip-types --test max.test.mjs"
 	},
 	"publishConfig": {
 		"access": "public"
 	},
 	"dependencies": {
+		"oauth4webapi": "3.8.9",
 		"tinfoil": "2.0.0-rc.6",
 		"zod": "^4.4.3"
 	},

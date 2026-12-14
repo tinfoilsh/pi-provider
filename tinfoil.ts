@@ -15,6 +15,7 @@ import { join } from "node:path";
 // Resolves from this package's node_modules: pi loads extensions with jiti,
 // which uses normal Node resolution for anything it does not alias.
 import { RouterHTTPClient } from "tinfoil";
+import { maxAuth } from "./max.ts";
 
 /** The report of the verification the client relies on; the SDK exposes it only through `currentVerification()`. */
 type Verification = NonNullable<ReturnType<RouterHTTPClient["currentVerification"]>>;
@@ -504,7 +505,7 @@ export default async function (pi: ExtensionAPI) {
 		id: PROVIDER_ID,
 		name: "Tinfoil",
 		baseUrl: PLACEHOLDER_BASE_URL,
-		auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]) },
+		auth: { apiKey: envApiKeyAuth("Tinfoil API key", ["TINFOIL_API_KEY"]), oauth: maxAuth },
 		models: FALLBACK_CATALOG.map(toModel),
 		// Discovery runs only over a verified channel.
 		// The deadline covers verification too: pi 0.83 awaits this refresh on
