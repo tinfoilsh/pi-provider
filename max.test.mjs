@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { maxAuth } from "./max.ts";
+
+test("Pi exchanges its loopback grant with PKCE and uses only the renewed access token for requests", async (t) => {
+	const local = globalThis.fetch;
+	const forms = [];
+	t.mock.method(globalThis, "fetch", async (endpoint, init) => {
+		assert.equal(String(endpoint), "https://api.tinfoil.sh/oauth/token");
+		forms.push(new URLSearchParams(init.body));
+		return Response.json({
+			access_token: `access-${forms.length}`, refresh_token: `refresh-${forms.length}`,
+			token_type: "Bearer", expires_in: 900,
+		});
+	});
+	const controller = new AbortController();
+	t.after(() => controller.abort());
+	const { signal } = controller;
+	const { promise, resolve } = Promise.withResolvers();
+	const login = maxAuth.login({ signal, notify: resolve });
+	const event = await promise;
+	assert.equal(event.type, "auth_url");
+	const url = new URL(event.url);
+	const redirect = new URL(url.searchParams.get("redirect_uri"));
+	assert.equal(redirect.hostname, "127.0.0.1");
+	assert.equal((await local(`${redirect}?state=wrong&code=bad`)).status, 400);
+	assert.equal(forms.length, 0);
+	await local(`${redirect}?state=${url.searchParams.get("state")}&code=grant`);
+	const grant = await login;
+	assert.equal(grant.type, "oauth");
+	assert.equal(forms[0].get("client_id"), "oauthc_tinfoil_pi");
+	assert.equal(forms[0].get("redirect_uri"), redirect.href);
+	assert.equal(forms[0].get("code"), "grant");
+	assert.equal(createHash("sha256").update(forms[0].get("code_verifier")).digest("base64url"), url.searchParams.get("code_challenge"));
+	const next = await maxAuth.refresh(grant, signal);
+	assert.equal(forms[1].get("refresh_token"), "refresh-1");
+	assert.equal(next.refresh, "refresh-2");
+	assert.deepEqual(await maxAuth.toAuth(next), { apiKey: "access-2" });
+});
+
+test("canceling Pi login closes the callback listener", async () => {
+	const controller = new AbortController();
+	let redirect;
+	await assert.rejects(maxAuth.login({
+		signal: controller.signal,
+		notify({ url }) {
+			redirect = new URL(url).searchParams.get("redirect_uri");
+			controller.abort();
+		},
+	}), /canceled/);
+	assert.ok(redirect);
+	await assert.rejects(fetch(redirect));
+});
