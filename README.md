@@ -12,15 +12,11 @@ enclaves that even Tinfoil cannot read into.
    pi install npm:@tinfoilsh/pi-provider
    ```
 
-2. Start pi and choose how to sign in:
+2. Start pi and set your API key:
 
    ```
    /login tinfoil
    ```
-
-   Choose **Sign in with Tinfoil Max** and approve Pi in your browser to use
-   your personal subscription. For pay-as-you-go access, choose **Sign in
-   with an API key**.
 
 3. Pick a Tinfoil model with `/model`.
 
