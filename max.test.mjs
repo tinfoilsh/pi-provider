@@ -52,3 +52,13 @@ test("canceling Pi login closes the callback listener", async () => {
 	assert.ok(redirect);
 	await assert.rejects(fetch(redirect));
 });
+
+test("Pi renews without an abort signal and asks for a new sign-in when Tinfoil rejects the renewal", async (t) => {
+	const grant = { type: "oauth", access: "access-1", refresh: "refresh-1", expires: Date.now() };
+	t.mock.method(globalThis, "fetch", async () => Response.json({
+		access_token: "access-2", refresh_token: "refresh-2", token_type: "Bearer", expires_in: 900,
+	}));
+	assert.equal((await maxAuth.refresh(grant)).refresh, "refresh-2");
+	t.mock.method(globalThis, "fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+	await assert.rejects(maxAuth.refresh(grant), /sign-in ended \(invalid_grant\)\. Run \/login tinfoil again/);
+});
