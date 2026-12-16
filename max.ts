@@ -32,6 +32,15 @@ function checkAllowance(response: Response) {
 	return response;
 }
 
+async function renewed(response: Response) {
+	try {
+		return credential(await oauth.processRefreshTokenResponse(SERVER, CLIENT, checkAllowance(response)));
+	} catch (error) {
+		if (!(error instanceof oauth.ResponseBodyError)) throw error;
+		throw new Error(`Tinfoil Max sign-in ended (${error.error}). Run /login tinfoil again.`, { cause: error });
+	}
+}
+
 export const maxAuth: OAuthAuth = {
 	name: "Tinfoil Max",
 	loginLabel: "Sign in with Tinfoil Max",
@@ -91,10 +100,11 @@ export const maxAuth: OAuthAuth = {
 		}
 	},
 	async refresh(current, signal) {
+		const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS);
 		const response = await oauth.refreshTokenGrantRequest(SERVER, CLIENT, oauth.None(), current.refresh, {
-			signal: AbortSignal.any([signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]),
+			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 		});
-		return credential(await oauth.processRefreshTokenResponse(SERVER, CLIENT, checkAllowance(response)));
+		return renewed(response);
 	},
 	async toAuth(current) {
 		return { apiKey: current.access };
