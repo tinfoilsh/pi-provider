@@ -12,11 +12,16 @@ enclaves that even Tinfoil cannot read into.
    pi install npm:@tinfoilsh/pi-provider
    ```
 
-2. Start pi and set your API key:
+2. Start pi and sign in:
 
    ```
    /login tinfoil
    ```
+
+   Choose **Sign in with Tinfoil Max** to approve pi in your browser with
+   your Tinfoil Max account, or enter an API key. pi renews a Max sign-in on
+   its own. Sign-in needs a browser on the same machine as pi, so over SSH
+   use an API key instead.
 
 3. Pick a Tinfoil model with `/model`.
 
@@ -49,4 +54,4 @@ shortly after startup.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TINFOIL_API_KEY` | _(none)_ | Your `tk_…` key, for headless workflows. Does not need to be set if using `/login tinfoil`, the preferred login for everyday operation. |
+| `TINFOIL_API_KEY` | _(none)_ | Your `tk_…` key, for headless workflows. Does not need to be set if using `/login tinfoil`, the preferred login for everyday operation. A sign-in stored by `/login tinfoil` takes precedence over it. |
