@@ -47,7 +47,7 @@
 	},
 	"dependencies": {
 		"oauth4webapi": "3.8.9",
-		"tinfoil": "2.0.0-rc.6",
+		"tinfoil": "2.1.0",
 		"zod": "^4.4.3"
 	},
 	"devDependencies": {
