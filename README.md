@@ -41,7 +41,8 @@ once the enclave is verified.
 While a Tinfoil model is active, the footer shows `Tinfoil verifying`, then
 `Tinfoil verified` or `Tinfoil unverified`. Run `/tinfoil` at any time to
 verify again and print what the verification proved. If verification fails,
-the extension fails closed: requests are blocked until `/tinfoil` succeeds.
+the extension fails closed: requests are blocked until verification succeeds
+again, which a request tries after 30 seconds and `/tinfoil` tries at once.
 A failed verification cannot send your prompts anywhere.
 
 pi keeps the model list the verified enclave served last in its own model
