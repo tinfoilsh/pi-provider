@@ -172,9 +172,9 @@ jobs:
           TREE: ${{ needs.tree.result }}
           PUBLISHED: ${{ needs.published.result }}
         run: |
-          title="Install test failing: the provider does not load in pi"
+          title="Install test failing: the provider does not load or send requests in pi"
           body=$(printf '%s\n' \
-            "The scheduled install test failed, which usually means pi shipped a release that changed how it loads an extension's imports." \
+            "The scheduled install test failed. If listing the models failed, pi probably shipped a release that changed how it loads an extension's imports. If the request step failed, check whether Tinfoil was reachable and still rejects a fake key with \"Incorrect API key\" before suspecting the verified client." \
             "" \
             "- working tree: \`$TREE\`" \
             "- published package: \`$PUBLISHED\`" \
