@@ -14,7 +14,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 // Resolves from this package's node_modules: pi loads extensions with jiti,
 // which uses normal Node resolution for anything it does not alias.
-import { RouterHTTPClient } from "tinfoil";
+import { findTinfoilError, RouterHTTPClient } from "tinfoil";
 import { maxAuth } from "./max.ts";
 
 /** The report of the verification the client relies on; the SDK exposes it only through `currentVerification()`. */
@@ -37,6 +37,8 @@ const ENTRY_TYPE = "tinfoil-report";
 const HELP_URL = "https://tinfoil.sh/coding-agents";
 
 const DISCOVER_TIMEOUT_MS = 8000;
+/** After a failure, the next request verifies again once this has passed; /tinfoil does so at once. */
+const RETRY_COOLDOWN_MS = 30_000;
 
 /**
  * Every model's base URL. Only the guard's fetch sends it to the verified
@@ -380,9 +382,9 @@ export default async function (pi: ExtensionAPI) {
 	// Fail closed on the request, not on load: pi starts without waiting for
 	// the network. Verification starts with the session (or the first request,
 	// if that comes first) and runs while the user types; every request waits
-	// for its verdict. The guard turns a failure into a hard request block;
-	// /tinfoil retries it. Loading also runs for `pi --list-models`, which
-	// starts no session and so never verifies.
+	// for its verdict. The guard turns a failure into a hard request block; a
+	// request after the cooldown, or /tinfoil, retries it. Loading also runs
+	// for `pi --list-models`, which starts no session and so never verifies.
 	//
 	// Default config only: discovers the router and verifies its attestation
 	// document against the Sigstore-signed release before the client exists.
@@ -415,15 +417,24 @@ export default async function (pi: ExtensionAPI) {
 	// flight, and two attempts would race to replace `client`.
 	let state: VerifyState = { kind: "verifying" };
 	let pending: Promise<Settled> | undefined;
+	let failedAt = 0;
 	const verify = (): Promise<Settled> =>
 		(pending ??= attempt()
-			.then((next) => (state = next))
+			.then((next) => {
+				state = next;
+				if (next.kind === "failed") failedAt = Date.now();
+				if (ui && !closed) showStatus(ui);
+				return next;
+			})
 			.finally(() => {
 				pending = undefined;
 			}));
 
-	/** The verdict requests go by: the first attempt's, once it settles. Starts it if no session has. */
-	const verdict = (): Promise<Settled> => (state.kind === "verifying" ? verify() : Promise.resolve(state));
+	/** The verdict requests go by. Starts the first attempt if no session has, and retries a stale failure. */
+	const verdict = (): Promise<Settled> =>
+		state.kind === "verifying" || (state.kind === "failed" && Date.now() - failedAt >= RETRY_COOLDOWN_MS)
+			? verify()
+			: Promise.resolve(state);
 
 	/**
 	 * The client's fetch, with the placeholder origin swapped for the verified
@@ -443,12 +454,30 @@ export default async function (pi: ExtensionAPI) {
 				url.host = enclave.host;
 				return url.toString();
 			};
+			const send = (target: string | Request) =>
+				verified.fetch(target, init).catch((error: unknown) => {
+					distrust(verified, error);
+					throw error;
+				});
 			if (input instanceof Request) {
 				const swapped = swap(input.url);
-				return verified.fetch(swapped === input.url ? input : new Request(swapped, input), init);
+				return send(swapped === input.url ? input : new Request(swapped, input));
 			}
-			return verified.fetch(swap(String(input)), init);
+			return send(swap(String(input)));
 		};
+
+	// The client re-verifies by itself on expiry or a key change; if that fails attestation
+	// mid-session, treat it like a failed verification. Network errors leave the state alone.
+	const distrust = (verified: RouterHTTPClient, error: unknown) => {
+		if (findTinfoilError(error)?.category !== "attestation") return;
+		if (state.kind !== "verified" || state.client !== verified) return;
+		state = { kind: "failed", reason: errorMessage(error) };
+		failedAt = Date.now();
+		if (closed || !ui) return;
+		showStatus(ui);
+		const problem = warning();
+		if (problem && usesTinfoil(ui)) ui.ui.notify(problem.message, problem.level);
+	};
 
 	/**
 	 * Wrap pi's OpenAI-completions adapter so every request rides the verified,
@@ -515,7 +544,10 @@ export default async function (pi: ExtensionAPI) {
 			const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
 			const current = await abortable(verdict(), bounded);
 			if (current.kind !== "verified") throw new Error(`Tinfoil: enclave verification failed: ${current.reason}`);
-			return discoverModels(current.client, bounded);
+			return discoverModels(current.client, bounded).catch((error: unknown) => {
+				distrust(current.client, error);
+				throw error;
+			});
 		},
 		api: guard(openAICompletionsApi()),
 	});
