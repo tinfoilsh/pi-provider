@@ -418,13 +418,10 @@ export default async function (pi: ExtensionAPI) {
 	let state: VerifyState = { kind: "verifying" };
 	let pending: Promise<Settled> | undefined;
 	let failedAt = 0;
-	/** Bumped by every settled verification, so a request from before it cannot undo it. */
-	let generation = 0;
 	const verify = (): Promise<Settled> =>
 		(pending ??= attempt()
 			.then((next) => {
 				state = next;
-				generation += 1;
 				if (next.kind === "failed") failedAt = Date.now();
 				if (ui && !closed) showStatus(ui);
 				return next;
@@ -457,13 +454,11 @@ export default async function (pi: ExtensionAPI) {
 				url.host = enclave.host;
 				return url.toString();
 			};
-			const send = (target: string | Request) => {
-				const since = generation;
-				return verified.fetch(target, init).catch((error: unknown) => {
-					distrust(verified, error, since);
+			const send = (target: string | Request) =>
+				verified.fetch(target, init).catch((error: unknown) => {
+					distrust(verified, error);
 					throw error;
 				});
-			};
 			if (input instanceof Request) {
 				const swapped = swap(input.url);
 				return send(swapped === input.url ? input : new Request(swapped, input));
@@ -473,9 +468,11 @@ export default async function (pi: ExtensionAPI) {
 
 	// The client re-verifies by itself on expiry or a key change; if that fails attestation
 	// mid-session, treat it like a failed verification. Network errors leave the state alone.
-	const distrust = (verified: RouterHTTPClient, error: unknown, since: number) => {
+	const distrust = (verified: RouterHTTPClient, error: unknown) => {
 		if (findTinfoilError(error)?.category !== "attestation") return;
-		if (since !== generation || state.kind !== "verified" || state.client !== verified) return;
+		if (state.kind !== "verified" || state.client !== verified) return;
+		// Verified again since this request failed, by the SDK on its own or by /tinfoil.
+		if (verified.currentVerification()) return;
 		state = { kind: "failed", reason: errorMessage(error) };
 		failedAt = Date.now();
 		if (closed || !ui) return;
@@ -549,9 +546,8 @@ export default async function (pi: ExtensionAPI) {
 			const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
 			const current = await abortable(verdict(), bounded);
 			if (current.kind !== "verified") throw new Error(`Tinfoil: enclave verification failed: ${current.reason}`);
-			const since = generation;
 			return discoverModels(current.client, bounded).catch((error: unknown) => {
-				distrust(current.client, error, since);
+				distrust(current.client, error);
 				throw error;
 			});
 		},
