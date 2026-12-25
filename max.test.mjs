@@ -85,6 +85,15 @@ test("Pi includes the reset time on 429 allowance errors from resets_at or Retry
 		/^Error: Tinfoil subscription usage limit reached\. Resets in 30m \(2026-12-25 16:00 UTC\)\. Check your allowance in Billing\.$/,
 	);
 
+	t.mock.method(globalThis, "fetch", async () => new Response("rate limited", {
+		status: 429,
+		headers: { "Retry-After": "37" },
+	}));
+	await assert.rejects(
+		maxAuth.refresh(grant),
+		/^Error: Tinfoil subscription usage limit reached\. Resets in 37s \(2026-12-25 15:30:37 UTC\)\. Check your allowance in Billing\.$/,
+	);
+
 	t.mock.method(globalThis, "fetch", async () => new Response("", { status: 429 }));
 	await assert.rejects(
 		maxAuth.refresh(grant),
