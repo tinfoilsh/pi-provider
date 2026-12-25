@@ -60,5 +60,34 @@ test("Pi renews without an abort signal and asks for a new sign-in when Tinfoil 
 	}));
 	assert.equal((await maxAuth.refresh(grant)).refresh, "refresh-2");
 	t.mock.method(globalThis, "fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
-	await assert.rejects(maxAuth.refresh(grant), /sign-in ended \(invalid_grant\)\. Run \/login tinfoil again/);
+	await assert.rejects(maxAuth.refresh(grant), /^Error: Tinfoil Pro sign-in ended \(invalid_grant\)\. Run \/login tinfoil again\.$/);
+});
+
+test("Pi includes the reset time on 429 allowance errors from resets_at or Retry-After", async (t) => {
+	const grant = { type: "oauth", access: "access-1", refresh: "refresh-1", expires: 0 };
+	t.mock.method(Date, "now", () => Date.parse("2026-12-25T15:30:00Z"));
+
+	t.mock.method(globalThis, "fetch", async () => Response.json(
+		{ error: "temporarily_unavailable", resets_at: "2026-12-25T17:45:00Z" },
+		{ status: 429, headers: { "Retry-After": "60" } },
+	));
+	await assert.rejects(
+		maxAuth.refresh(grant),
+		/^Error: Tinfoil subscription usage limit reached\. Resets in 2h 15m \(2026-12-25 17:45 UTC\)\. Check your allowance in Billing\.$/,
+	);
+
+	t.mock.method(globalThis, "fetch", async () => new Response("rate limited", {
+		status: 429,
+		headers: { "Retry-After": "1800" },
+	}));
+	await assert.rejects(
+		maxAuth.refresh(grant),
+		/^Error: Tinfoil subscription usage limit reached\. Resets in 30m \(2026-12-25 16:00 UTC\)\. Check your allowance in Billing\.$/,
+	);
+
+	t.mock.method(globalThis, "fetch", async () => new Response("", { status: 429 }));
+	await assert.rejects(
+		maxAuth.refresh(grant),
+		/^Error: Tinfoil subscription usage limit reached\. Check your allowance in Billing\.$/,
+	);
 });
