@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { maxAuth } from "./max.ts";
+import { subscriptionAuth } from "./subscription.ts";
 
 test("Pi exchanges its loopback grant with PKCE and uses only the renewed access token for requests", async (t) => {
 	const local = globalThis.fetch;
@@ -18,7 +18,7 @@ test("Pi exchanges its loopback grant with PKCE and uses only the renewed access
 	t.after(() => controller.abort());
 	const { signal } = controller;
 	const { promise, resolve } = Promise.withResolvers();
-	const login = maxAuth.login({ signal, notify: resolve });
+	const login = subscriptionAuth.login({ signal, notify: resolve });
 	const event = await promise;
 	assert.equal(event.type, "auth_url");
 	const url = new URL(event.url);
@@ -33,16 +33,16 @@ test("Pi exchanges its loopback grant with PKCE and uses only the renewed access
 	assert.equal(forms[0].get("redirect_uri"), redirect.href);
 	assert.equal(forms[0].get("code"), "grant");
 	assert.equal(createHash("sha256").update(forms[0].get("code_verifier")).digest("base64url"), url.searchParams.get("code_challenge"));
-	const next = await maxAuth.refresh(grant, signal);
+	const next = await subscriptionAuth.refresh(grant, signal);
 	assert.equal(forms[1].get("refresh_token"), "refresh-1");
 	assert.equal(next.refresh, "refresh-2");
-	assert.deepEqual(await maxAuth.toAuth(next), { apiKey: "access-2" });
+	assert.deepEqual(await subscriptionAuth.toAuth(next), { apiKey: "access-2" });
 });
 
 test("canceling Pi login closes the callback listener", async () => {
 	const controller = new AbortController();
 	let redirect;
-	await assert.rejects(maxAuth.login({
+	await assert.rejects(subscriptionAuth.login({
 		signal: controller.signal,
 		notify({ url }) {
 			redirect = new URL(url).searchParams.get("redirect_uri");
@@ -58,9 +58,9 @@ test("Pi renews without an abort signal and asks for a new sign-in when Tinfoil 
 	t.mock.method(globalThis, "fetch", async () => Response.json({
 		access_token: "access-2", refresh_token: "refresh-2", token_type: "Bearer", expires_in: 900,
 	}));
-	assert.equal((await maxAuth.refresh(grant)).refresh, "refresh-2");
+	assert.equal((await subscriptionAuth.refresh(grant)).refresh, "refresh-2");
 	t.mock.method(globalThis, "fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
-	await assert.rejects(maxAuth.refresh(grant), /^Error: Tinfoil Pro sign-in ended \(invalid_grant\)\. Run \/login tinfoil again\.$/);
+	await assert.rejects(subscriptionAuth.refresh(grant), /^Error: Tinfoil sign-in ended \(invalid_grant\)\. Run \/login tinfoil again\.$/);
 });
 
 test("Pi includes the reset time on 429 allowance errors from resets_at or Retry-After", async (t) => {
@@ -72,7 +72,7 @@ test("Pi includes the reset time on 429 allowance errors from resets_at or Retry
 		{ status: 429, headers: { "Retry-After": "60" } },
 	));
 	await assert.rejects(
-		maxAuth.refresh(grant),
+		subscriptionAuth.refresh(grant),
 		/^Error: Tinfoil subscription usage limit reached\. Resets in 2h 15m \(2026-12-25 17:45 UTC\)\. Check your allowance in Billing\.$/,
 	);
 
@@ -81,7 +81,7 @@ test("Pi includes the reset time on 429 allowance errors from resets_at or Retry
 		headers: { "Retry-After": "1800" },
 	}));
 	await assert.rejects(
-		maxAuth.refresh(grant),
+		subscriptionAuth.refresh(grant),
 		/^Error: Tinfoil subscription usage limit reached\. Resets in 30m \(2026-12-25 16:00 UTC\)\. Check your allowance in Billing\.$/,
 	);
 
@@ -90,13 +90,13 @@ test("Pi includes the reset time on 429 allowance errors from resets_at or Retry
 		headers: { "Retry-After": "37" },
 	}));
 	await assert.rejects(
-		maxAuth.refresh(grant),
+		subscriptionAuth.refresh(grant),
 		/^Error: Tinfoil subscription usage limit reached\. Resets in 37s \(2026-12-25 15:30:37 UTC\)\. Check your allowance in Billing\.$/,
 	);
 
 	t.mock.method(globalThis, "fetch", async () => new Response("", { status: 429 }));
 	await assert.rejects(
-		maxAuth.refresh(grant),
+		subscriptionAuth.refresh(grant),
 		/^Error: Tinfoil subscription usage limit reached\. Check your allowance in Billing\.$/,
 	);
 });

@@ -32,7 +32,7 @@
 		"@earendil-works/pi-tui": "*"
 	},
 	"files": [
-		"max.ts",
+		"subscription.ts",
 		"tinfoil.ts",
 		"README.md",
 		"LICENSE"
@@ -40,7 +40,7 @@
 	"scripts": {
 		"build": "echo 'nothing to build'",
 		"check": "tsc --noEmit",
-		"test": "node --experimental-strip-types --test max.test.mjs"
+		"test": "node --experimental-strip-types --test subscription.test.mjs"
 	},
 	"publishConfig": {
 		"access": "public"

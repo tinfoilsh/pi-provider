@@ -87,13 +87,13 @@ async function renewed(response: Response) {
 		return credential(await oauth.processRefreshTokenResponse(SERVER, CLIENT, await checkAllowance(response)));
 	} catch (error) {
 		if (!(error instanceof oauth.ResponseBodyError)) throw error;
-		throw new Error(`Tinfoil Pro sign-in ended (${error.error}). Run /login tinfoil again.`, { cause: error });
+		throw new Error(`Tinfoil sign-in ended (${error.error}). Run /login tinfoil again.`, { cause: error });
 	}
 }
 
-export const maxAuth: OAuthAuth = {
-	name: "Tinfoil Pro",
-	loginLabel: "Sign in with Tinfoil Pro",
+export const subscriptionAuth: OAuthAuth = {
+	name: "Tinfoil",
+	loginLabel: "Sign in with Tinfoil",
 	isSubscription: true,
 	async login({ notify, signal }) {
 		const deadline = AbortSignal.any([signal, AbortSignal.timeout(LOGIN_TIMEOUT_MS)]);
