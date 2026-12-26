@@ -53,6 +53,8 @@ test("Pi uses the approved credit key without exchanging it for a refresh token"
 	const grant = await login;
 	assert.deepEqual(await subscriptionAuth.toAuth(grant), { apiKey: "tk_test_credits" });
 	assert.ok(grant.expires > Date.now() && grant.expires <= Date.now() + 3600000);
+	assert.deepEqual(await subscriptionAuth.refresh(grant), grant);
+	assert.equal(exchange.mock.callCount(), 1);
 	await assert.rejects(subscriptionAuth.refresh({ ...grant, expires: 0 }), /API key expired/);
 	assert.equal(exchange.mock.callCount(), 1);
 });
