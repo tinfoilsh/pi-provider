@@ -1,6 +1,6 @@
 {
 	"name": "@tinfoilsh/pi-provider",
-	"version": "0.4.1",
+	"version": "0.4.2",
 	"description": "Verifiably-private models from Tinfoil secure enclaves, for the pi coding agent",
 	"type": "module",
 	"license": "Apache-2.0",
@@ -32,7 +32,7 @@
 		"@earendil-works/pi-tui": "*"
 	},
 	"files": [
-		"max.ts",
+		"subscription.ts",
 		"tinfoil.ts",
 		"README.md",
 		"LICENSE"
@@ -40,7 +40,7 @@
 	"scripts": {
 		"build": "echo 'nothing to build'",
 		"check": "tsc --noEmit",
-		"test": "node --experimental-strip-types --test max.test.mjs"
+		"test": "node --experimental-strip-types --test subscription.test.mjs"
 	},
 	"publishConfig": {
 		"access": "public"

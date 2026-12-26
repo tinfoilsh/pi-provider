@@ -18,7 +18,7 @@ enclaves that even Tinfoil cannot read into.
    /login tinfoil
    ```
 
-   Choose **Sign in with Tinfoil Pro** to approve pi in your browser with
+   Choose **Sign in with Tinfoil** to approve pi in your browser with
    your Tinfoil Pro or Ultra account, or enter an API key. pi renews a
    subscription sign-in on its own. Sign-in needs a browser on the same
    machine as pi, so over SSH use an API key instead.
