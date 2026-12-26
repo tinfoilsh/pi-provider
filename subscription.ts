@@ -21,8 +21,25 @@ const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR;
 const ISO_UTC_MINUTES_LENGTH = 16;
 const ISO_UTC_SECONDS_LENGTH = 19;
 
+const BILLING_CHOICE = "choose";
+const CREDIT_BILLING = "api_credits";
+const API_KEY_PREFIX = "tk_";
+const NO_EXPIRATION = Date.parse("9999-12-31T23:59:59Z");
+
+function loginCredential(tokens: oauth.TokenEndpointResponse): OAuthCredential {
+	if (tokens.billing !== CREDIT_BILLING) return credential(tokens);
+	if (tokens.token_type !== "bearer" || !tokens.access_token.startsWith(API_KEY_PREFIX) ||
+		tokens.refresh_token !== undefined || (tokens.expires_in !== undefined && tokens.expires_in <= 0)) {
+		throw new Error("Invalid Tinfoil API credit grant.");
+	}
+	return {
+		type: "oauth", access: tokens.access_token, refresh: "",
+		expires: tokens.expires_in === undefined ? NO_EXPIRATION : Date.now() + tokens.expires_in * MS_PER_SECOND,
+	};
+}
+
 function credential(tokens: oauth.TokenEndpointResponse): OAuthCredential {
-	if (!tokens.refresh_token || !tokens.expires_in || tokens.token_type !== "bearer") {
+	if (tokens.access_token.startsWith(API_KEY_PREFIX) || !tokens.refresh_token || !tokens.expires_in || tokens.token_type !== "bearer") {
 		throw new Error("Tinfoil returned incomplete credentials. Run /login tinfoil again.");
 	}
 	return {
@@ -94,7 +111,6 @@ async function renewed(response: Response) {
 export const subscriptionAuth: OAuthAuth = {
 	name: "Tinfoil",
 	loginLabel: "Sign in with Tinfoil",
-	isSubscription: true,
 	async login({ notify, signal }) {
 		const deadline = AbortSignal.any([signal, AbortSignal.timeout(LOGIN_TIMEOUT_MS)]);
 		deadline.throwIfAborted();
@@ -112,6 +128,7 @@ export const subscriptionAuth: OAuthAuth = {
 			url.search = new URLSearchParams({
 				client_id: CLIENT.client_id,
 				response_type: "code",
+				billing: BILLING_CHOICE,
 				scope: "inference:api offline_access",
 				redirect_uri: redirect.href,
 				code_challenge: challenge,
@@ -137,19 +154,24 @@ export const subscriptionAuth: OAuthAuth = {
 					res.end("Return to Pi to finish signing in to Tinfoil.");
 					resolve(incoming);
 				});
-				notify({ type: "auth_url", url: url.href, instructions: "Approve Pi in your browser with your Tinfoil Pro or Ultra account." });
+				notify({ type: "auth_url", url: url.href, instructions: "Choose how to pay for Pi in your browser and approve access." });
 			});
 			const incoming = await callback;
 			const params = oauth.validateAuthResponse(SERVER, CLIENT, incoming, state);
 			const response = await oauth.authorizationCodeGrantRequest(SERVER, CLIENT, oauth.None(), params, redirect.href, verifier, {
+				additionalParameters: { billing: BILLING_CHOICE },
 				signal: AbortSignal.any([deadline, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]),
 			});
-			return credential(await oauth.processAuthorizationCodeResponse(SERVER, CLIENT, await checkAllowance(response)));
+			return loginCredential(await oauth.processAuthorizationCodeResponse(SERVER, CLIENT, await checkAllowance(response)));
 		} finally {
 			server.close();
 		}
 	},
 	async refresh(current, signal) {
+		if (!current.refresh) {
+			if (current.expires > Date.now()) return current;
+			throw new Error("Tinfoil API key expired. Run /login tinfoil again.");
+		}
 		const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS);
 		const response = await oauth.refreshTokenGrantRequest(SERVER, CLIENT, oauth.None(), current.refresh, {
 			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
