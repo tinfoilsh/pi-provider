@@ -18,8 +18,10 @@ enclaves that even Tinfoil cannot read into.
    /login tinfoil
    ```
 
-   Choose **Sign in with Tinfoil** to approve pi in your browser with
-   your Tinfoil Pro or Ultra account, or enter an API key. pi renews a
+   Choose **Sign in with Tinfoil**. In your browser, select **API credits**
+   to pay per token or use your Pro or Ultra subscription. You can set a
+   spend limit and expiration for the new API key or enter your own key
+   directly in pi. pi renews a
    subscription sign-in on its own. Sign-in needs a browser on the same
    machine as pi, so over SSH use an API key instead.
 

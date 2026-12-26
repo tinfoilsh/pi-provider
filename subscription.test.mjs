@@ -39,6 +39,24 @@ test("Pi exchanges its loopback grant with PKCE and uses only the renewed access
 	assert.deepEqual(await subscriptionAuth.toAuth(next), { apiKey: "access-2" });
 });
 
+test("Pi uses the approved credit key without exchanging it for a refresh token", async (t) => {
+	const local = globalThis.fetch;
+	const exchange = t.mock.method(globalThis, "fetch", async (_, init) => {
+		assert.equal(new URLSearchParams(init.body).get("billing"), "choose");
+		return Response.json({ token_type: "Bearer", billing: "api_credits", access_token: "tk_test_credits", expires_in: 3600 });
+	});
+	const { promise, resolve } = Promise.withResolvers();
+	const login = subscriptionAuth.login({ signal: new AbortController().signal, notify: resolve });
+	const url = new URL((await promise).url);
+	assert.equal(url.searchParams.get("billing"), "choose");
+	await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`);
+	const grant = await login;
+	assert.deepEqual(await subscriptionAuth.toAuth(grant), { apiKey: "tk_test_credits" });
+	assert.ok(grant.expires > Date.now() && grant.expires <= Date.now() + 3600000);
+	await assert.rejects(subscriptionAuth.refresh({ ...grant, expires: 0 }), /API key expired/);
+	assert.equal(exchange.mock.callCount(), 1);
+});
+
 test("canceling Pi login closes the callback listener", async () => {
 	const controller = new AbortController();
 	let redirect;
