@@ -36,7 +36,11 @@ test("Pi exchanges its loopback grant with PKCE and uses only the renewed access
 	const next = await subscriptionAuth.refresh(grant, signal);
 	assert.equal(forms[1].get("refresh_token"), "refresh-1");
 	assert.equal(next.refresh, "refresh-2");
+	assert.ok(next.expires <= Date.now() + 840_000 && next.expires > Date.now() + 830_000);
 	assert.deepEqual(await subscriptionAuth.toAuth(next), { apiKey: "access-2" });
+	const shared = await Promise.all([subscriptionAuth.refresh(next, signal), subscriptionAuth.refresh(next, signal)]);
+	assert.deepEqual(shared[0], shared[1]);
+	assert.equal(forms.length, 3);
 });
 
 test("Pi uses the approved credit key without exchanging it for a refresh token", async (t) => {
