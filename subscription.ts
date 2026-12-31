@@ -25,6 +25,14 @@ const BILLING_CHOICE = "choose";
 const CREDIT_BILLING = "api_credits";
 const API_KEY_PREFIX = "tk_";
 const NO_EXPIRATION = Date.parse("9999-12-31T23:59:59Z");
+const EXPIRY_HEADROOM_MS = SECONDS_PER_MINUTE * MS_PER_SECOND;
+const refreshes = new Map<string, Promise<OAuthCredential>>();
+
+function subscriptionExpiry(expiresInSeconds: number): number {
+	const lifetimeMs = expiresInSeconds * MS_PER_SECOND;
+	const headroomMs = Math.min(EXPIRY_HEADROOM_MS, Math.floor(lifetimeMs / 2));
+	return Date.now() + lifetimeMs - headroomMs;
+}
 
 function loginCredential(tokens: oauth.TokenEndpointResponse): OAuthCredential {
 	if (tokens.billing !== CREDIT_BILLING) return credential(tokens);
@@ -46,7 +54,7 @@ function credential(tokens: oauth.TokenEndpointResponse): OAuthCredential {
 		type: "oauth",
 		access: tokens.access_token,
 		refresh: tokens.refresh_token,
-		expires: Date.now() + tokens.expires_in * MS_PER_SECOND,
+		expires: subscriptionExpiry(tokens.expires_in),
 	};
 }
 
@@ -106,6 +114,19 @@ async function renewed(response: Response) {
 		if (!(error instanceof oauth.ResponseBodyError)) throw error;
 		throw new Error(`Tinfoil sign-in ended (${error.error}). Run /login tinfoil again.`, { cause: error });
 	}
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return promise;
+	signal.throwIfAborted();
+	let onAbort: (() => void) | undefined;
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => reject(signal.reason ?? new DOMException("This operation was aborted", "AbortError"));
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+	return Promise.race([promise, aborted]).finally(() => {
+		if (onAbort) signal.removeEventListener("abort", onAbort);
+	});
 }
 
 export const subscriptionAuth: OAuthAuth = {
@@ -172,11 +193,16 @@ export const subscriptionAuth: OAuthAuth = {
 			if (current.expires > Date.now()) return current;
 			throw new Error("Tinfoil API key expired. Run /login tinfoil again.");
 		}
-		const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS);
-		const response = await oauth.refreshTokenGrantRequest(SERVER, CLIENT, oauth.None(), current.refresh, {
-			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-		});
-		return renewed(response);
+		signal?.throwIfAborted();
+		const key = current.refresh;
+		let pending = refreshes.get(key);
+		if (!pending) {
+			pending = oauth.refreshTokenGrantRequest(SERVER, CLIENT, oauth.None(), key, {
+				signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+			}).then(renewed).finally(() => refreshes.delete(key));
+			refreshes.set(key, pending);
+		}
+		return awaitWithSignal(pending, signal);
 	},
 	async toAuth(current) {
 		return { apiKey: current.access };
