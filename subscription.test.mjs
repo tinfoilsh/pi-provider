@@ -33,13 +33,19 @@ test("Pi exchanges its loopback grant with PKCE and uses only the renewed access
 	assert.equal(forms[0].get("redirect_uri"), redirect.href);
 	assert.equal(forms[0].get("code"), "grant");
 	assert.equal(createHash("sha256").update(forms[0].get("code_verifier")).digest("base64url"), url.searchParams.get("code_challenge"));
+	const beforeRefresh = Date.now();
 	const next = await subscriptionAuth.refresh(grant, signal);
+	const afterRefresh = Date.now();
 	assert.equal(forms[1].get("refresh_token"), "refresh-1");
 	assert.equal(next.refresh, "refresh-2");
-	assert.ok(next.expires <= Date.now() + 840_000 && next.expires > Date.now() + 830_000);
+	assert.ok(next.expires >= beforeRefresh + 840_000 && next.expires <= afterRefresh + 840_000);
 	assert.deepEqual(await subscriptionAuth.toAuth(next), { apiKey: "access-2" });
-	const shared = await Promise.all([subscriptionAuth.refresh(next, signal), subscriptionAuth.refresh(next, signal)]);
-	assert.deepEqual(shared[0], shared[1]);
+	const canceled = new AbortController();
+	const firstCall = subscriptionAuth.refresh(next, canceled.signal);
+	const secondCall = subscriptionAuth.refresh(next, signal);
+	canceled.abort(new Error("caller canceled"));
+	await assert.rejects(firstCall, /caller canceled/);
+	assert.equal((await secondCall).refresh, "refresh-3");
 	assert.equal(forms.length, 3);
 });
 

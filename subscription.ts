@@ -116,6 +116,19 @@ async function renewed(response: Response) {
 	}
 }
 
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return promise;
+	signal.throwIfAborted();
+	let onAbort: (() => void) | undefined;
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => reject(signal.reason ?? new DOMException("This operation was aborted", "AbortError"));
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+	return Promise.race([promise, aborted]).finally(() => {
+		if (onAbort) signal.removeEventListener("abort", onAbort);
+	});
+}
+
 export const subscriptionAuth: OAuthAuth = {
 	name: "Tinfoil",
 	loginLabel: "Sign in with Tinfoil",
@@ -180,16 +193,16 @@ export const subscriptionAuth: OAuthAuth = {
 			if (current.expires > Date.now()) return current;
 			throw new Error("Tinfoil API key expired. Run /login tinfoil again.");
 		}
+		signal?.throwIfAborted();
 		const key = current.refresh;
 		let pending = refreshes.get(key);
 		if (!pending) {
-			const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS);
 			pending = oauth.refreshTokenGrantRequest(SERVER, CLIENT, oauth.None(), key, {
-				signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+				signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
 			}).then(renewed).finally(() => refreshes.delete(key));
 			refreshes.set(key, pending);
 		}
-		return pending;
+		return awaitWithSignal(pending, signal);
 	},
 	async toAuth(current) {
 		return { apiKey: current.access };
